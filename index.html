@@ -76,7 +76,7 @@
 </header>
 <main>
   <div id="board"></div>
-  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. ← → voltam e avançam 10 s (com Shift, 1 min). Arraste arquivos MP4 ou MP3 para a mesa.</p>
+  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. ← → voltam e avançam 10 s (com Shift, 1 min). − e + ajustam o volume. Arraste arquivos MP4 ou MP3 para a mesa.</p>
 </main>
 <div id="dock"></div>
 <div id="toast" role="status" hidden></div>
@@ -602,6 +602,13 @@ addEventListener("keydown", e => {
   if ($("dlg").open || $("setupDlg").open || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.code === "Space") { e.preventDefault(); if (!e.repeat) toggleAll(); return; }
   if (e.key === "Escape") return stopAll();
+  const step = e.key === "-" || e.code === "NumpadSubtract" ? -5 : e.key === "+" || e.key === "=" || e.code === "NumpadAdd" ? 5 : 0;
+  if (step) {
+    e.preventDefault();
+    $("vol").value = Number($("vol").value) + step;
+    $("vol").oninput();
+    return toast(`Volume ${$("vol").value}%`);
+  }
   if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
     e.preventDefault();
     const id = current(), pos = id && position(id);
