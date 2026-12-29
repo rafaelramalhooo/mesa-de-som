@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesa de Som</title>
+<style>
+  :root{--bg:#111316;--panel:#1b1e23;--pad:#23272e;--line:#333944;--text:#eef1f4;--muted:#98a1ad;--on:#39d98a}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+  header{position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+  h1{font-size:18px;margin:0 8px 0 0;letter-spacing:.04em}
+  button,input,select{font:inherit;color:inherit}
+  button{background:var(--pad);border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+  button:hover{border-color:var(--muted)}
+  button:focus-visible,input:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+  .primary{background:var(--on);border-color:var(--on);color:#08130d;font-weight:600}
+  label.ctl{display:flex;gap:8px;align-items:center;cursor:pointer}
+  .switch{appearance:none;width:44px;height:24px;border-radius:12px;background:var(--line);position:relative;cursor:pointer;margin:0}
+  .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
+  .switch:checked{background:var(--on)}
+  .switch:checked::after{left:23px}
+  #now{flex:1 1 180px;min-width:0;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  main{padding:16px;padding-bottom:260px}
+  #board{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+  .pad{position:relative;min-height:112px;background:var(--pad);border:2px solid var(--line);border-top:8px solid var(--c);border-radius:10px}
+  .pad>.hit{position:absolute;inset:0;width:100%;background:none;border:0;border-radius:8px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;text-align:left;padding:10px}
+  .key{font:700 22px ui-monospace,Menlo,monospace;min-width:34px;text-align:center;border:1px solid var(--line);border-radius:6px;padding:0 6px}
+  .name{font-weight:600;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+  .meta{font-size:12px;color:var(--muted)}
+  .pad .edit{position:absolute;top:6px;right:6px;padding:2px 8px;z-index:1}
+  .pad.playing{border-color:var(--c);box-shadow:0 0 0 2px var(--c),0 0 24px -4px var(--c)}
+  .pad.paused{border-style:dashed;border-color:var(--c)}
+  .pad.add{border:2px dashed var(--line);display:grid;place-items:center;color:var(--muted);font:inherit}
+  #dock{position:fixed;right:12px;bottom:12px;z-index:4;display:flex;flex-wrap:wrap-reverse;justify-content:flex-end;gap:8px;max-width:calc(100vw - 24px);max-height:70vh;overflow:auto}
+  .screen{width:356px;max-width:100%;height:200px;background:#000;border:2px solid var(--line);border-radius:8px;overflow:hidden}
+  .screen iframe{width:100%;height:100%;border:0}
+  .screen.off{position:absolute;left:-9999px}
+  dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;width:min(440px,calc(100vw - 24px));padding:20px}
+  dialog::backdrop{background:#000a}
+  dialog h2{margin:0 0 12px;font-size:17px}
+  .field{display:block;margin-bottom:12px}
+  .field>span{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+  .field input[type=text],.field input[type=file],.field select{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}
+  .row{display:flex;gap:8px;justify-content:flex-end}
+  #del{margin-right:auto;color:#ff8a8a}
+  #toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9;background:#fff;color:#111;padding:10px 16px;border-radius:8px;max-width:90vw}
+  body.dragging main{outline:3px dashed var(--on);outline-offset:-8px}
+  .hint{color:var(--muted);font-size:13px;margin:14px 0 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>MESA DE SOM</h1>
+  <button id="toggle" title="Espaço">⏯ Pausar / Continuar</button>
+  <button id="stop" title="Esc">⏹ Parar tudo</button>
+  <label class="ctl">Volume <input id="vol" type="range" min="0" max="100" value="90"></label>
+  <label class="ctl"><input id="overlay" class="switch" type="checkbox" role="switch"> Sobrepor sons</label>
+  <span id="now" aria-live="polite">Nada tocando</span>
+  <button id="add" class="primary">+ Adicionar</button>
+</header>
+<main>
+  <div id="board"></div>
+  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. Arraste arquivos MP4 ou MP3 para a mesa.</p>
+</main>
+<div id="dock"></div>
+<div id="toast" role="status" hidden></div>
+
+<dialog id="dlg">
+  <form id="form">
+    <h2 id="dlgTitle">Adicionar som</h2>
+    <label class="field" id="urlField"><span>URL do YouTube</span><input type="text" id="url" placeholder="https://www.youtube.com/watch?v=..."></label>
+    <label class="field" id="fileField"><span>ou arquivo MP4 / MP3</span><input type="file" id="file" accept="video/mp4,audio/*"></label>
+    <label class="field"><span>Nome</span><input type="text" id="name" maxlength="60"></label>
+    <label class="field"><span>Tecla de atalho</span><select id="key"></select></label>
+    <label class="field"><span>Cor</span><input type="color" id="color"></label>
+    <div class="row">
+      <button type="button" id="del">Excluir</button>
+      <button type="button" id="cancel">Cancelar</button>
+      <button type="submit" class="primary">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const KEYS = [..."1234567890QWERTYUIOPASDFGHJKLZXCVBNM"];
+const COLORS = ["#4f9dff","#ff6b6b","#ffd166","#39d98a","#b388ff","#ff9f43","#2ee6d6","#ff7ac6"];
+const FADE = 600;
+const $ = id => document.getElementById(id);
+
+/* ---------- armazenamento ---------- */
+let pads = [];
+try { pads = JSON.parse(localStorage.getItem("mesa.pads")) || []; } catch {}
+const savePads = () => { try { localStorage.setItem("mesa.pads", JSON.stringify(pads)); } catch { toast("Não consegui salvar neste navegador."); } };
+
+const db = new Promise((ok, fail) => {
+  const r = indexedDB.open("mesa-de-som", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("files");
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => fail(r.error);
+});
+async function idb(mode, fn) {
+  const d = await db;
+  return new Promise((ok, fail) => {
+    const t = d.transaction("files", mode);
+    const req = fn(t.objectStore("files"));
+    t.oncomplete = () => ok(req.result);
+    t.onerror = t.onabort = () => fail(t.error);
+  });
+}
+
+/* ---------- áudio ---------- */
+const audios = {};   // id -> HTMLAudioElement (arquivos)
+const players = {};  // id -> {yt, box, ready}
+const voices = {};   // id -> {state: "playing"|"paused"}
+const fades = {};    // id -> timer
+
+async function loadFile(p) {
+  const blob = await idb("readonly", s => s.get(p.id));
+  if (!blob) return;
+  const a = new Audio(URL.createObjectURL(blob));
+  a.preload = "auto";
+  a.onended = () => { delete voices[p.id]; paint(); };
+  a.onerror = () => { delete voices[p.id]; paint(); toast(`O navegador não conseguiu tocar “${p.name}”.`); };
+  audios[p.id] = a;
+}
+
+const master = () => $("vol").value / 100;
+function setVol(id, v) {
+  if (audios[id]) audios[id].volume = Math.max(0, Math.min(1, v));
+  else if (players[id]?.ready) players[id].yt.setVolume(Math.round(v * 100));
+}
+function ramp(id, from, to, done) {
+  clearInterval(fades[id]);
+  const t0 = performance.now();
+  setVol(id, from);
+  fades[id] = setInterval(() => {
+    const k = Math.min(1, (performance.now() - t0) / FADE);
+    setVol(id, from + (to - from) * k);
+    if (k === 1) { clearInterval(fades[id]); delete fades[id]; done?.(); }
+  }, 30);
+}
+
+let ytApi;
+function loadYouTube() {
+  return ytApi ||= new Promise((ok, fail) => {
+    if (window.YT?.Player) return ok();
+    window.onYouTubeIframeAPIReady = ok;
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api";
+    s.onerror = () => { ytApi = null; s.remove(); fail(); };
+    document.head.append(s);
+  });
+}
+
+async function startYouTube(p, fresh) {
+  try { await loadYouTube(); }
+  catch { delete voices[p.id]; paint(); return toast("Sem acesso ao YouTube. Verifique a internet."); }
+  if (!voices[p.id]) return;
+  let pl = players[p.id];
+  if (!pl) {
+    const box = document.createElement("div");
+    box.className = "screen";
+    const target = document.createElement("div");
+    box.append(target);
+    $("dock").append(box);
+    pl = players[p.id] = { box, ready: false };
+    pl.yt = new YT.Player(target, {
+      videoId: p.video,
+      playerVars: { playsinline: 1, rel: 0 },
+      events: {
+        onReady: () => {
+          pl.ready = true;
+          const title = pl.yt.getVideoData?.().title;
+          if (p.autoName && title) { p.name = title.slice(0, 60); p.autoName = false; savePads(); render(); }
+          if (voices[p.id]?.state === "playing") { pl.yt.playVideo(); ramp(p.id, 0, master()); }
+        },
+        onStateChange: e => {
+          if (!voices[p.id]) return;
+          if (e.data === 0) { delete voices[p.id]; }
+          else if (e.data === 1) voices[p.id].state = "playing";
+          else if (e.data === 2) voices[p.id].state = "paused";
+          paint();
+        },
+        onError: e => {
+          delete voices[p.id]; paint();
+          toast([101, 150].includes(e.data) ? `O dono de “${p.name}” não permite tocar fora do YouTube.` : `O YouTube não abriu “${p.name}”.`);
+        }
+      }
+    });
+    paint();
+  } else if (pl.ready) {
+    if (fresh) pl.yt.seekTo(0, true);
+    pl.yt.playVideo();
+    ramp(p.id, 0, master());
+  }
+}
+
+function play(p) {
+  voices[p.id] = { state: "playing" };
+  if (p.type === "file") {
+    const a = audios[p.id];
+    if (!a) { delete voices[p.id]; return toast("Arquivo não encontrado neste navegador. Edite o botão e escolha de novo."); }
+    a.currentTime = 0;
+    ramp(p.id, 0, master());
+    a.play().catch(() => { delete voices[p.id]; paint(); toast("O navegador bloqueou o som. Clique no botão."); });
+  } else startYouTube(p, true);
+  paint();
+}
+
+function halt(id) {
+  const a = audios[id], pl = players[id];
+  if (a) a.pause();
+  else if (pl?.ready) pl.yt.pauseVideo();
+}
+function stop(id) {
+  if (!voices[id]) return;
+  const wasPlaying = voices[id].state === "playing";
+  delete voices[id];
+  if (wasPlaying) ramp(id, master(), 0, () => halt(id));
+  else { clearInterval(fades[id]); halt(id); }
+  paint();
+}
+const stopAll = () => Object.keys(voices).forEach(stop);
+
+function trigger(p) {
+  if (voices[p.id]) return stop(p.id);
+  if (!$("overlay").checked) stopAll();
+  play(p);
+}
+
+function toggleAll() {
+  const ids = Object.keys(voices);
+  const pause = ids.some(id => voices[id].state === "playing");
+  for (const id of ids) {
+    voices[id].state = pause ? "paused" : "playing";
+    clearInterval(fades[id]);
+    if (pause) halt(id);
+    else {
+      setVol(id, master());
+      if (audios[id]) audios[id].play();
+      else if (players[id]?.ready) players[id].yt.playVideo();
+    }
+  }
+  paint();
+}
+
+/* ---------- tela ---------- */
+function render() {
+  const board = $("board");
+  board.textContent = "";
+  const order = p => (p.key ? KEYS.indexOf(p.key) : 99);
+  for (const p of [...pads].sort((a, b) => order(a) - order(b))) {
+    const el = document.createElement("div");
+    el.className = "pad";
+    el.dataset.id = p.id;
+    el.style.setProperty("--c", p.color);
+    el.innerHTML = `<button class="hit"><span class="key"></span><span class="name"></span><span class="meta"></span></button><button class="edit" aria-label="Editar">✎</button>`;
+    el.querySelector(".key").textContent = p.key || "–";
+    el.querySelector(".name").textContent = p.name;
+    el.querySelector(".meta").textContent = p.type === "file" ? "Arquivo" : "YouTube";
+    el.querySelector(".hit").onclick = e => { e.currentTarget.blur(); trigger(p); };
+    el.querySelector(".edit").onclick = () => openDialog(p);
+    board.append(el);
+  }
+  const add = document.createElement("button");
+  add.className = "pad add";
+  add.textContent = "+ adicionar";
+  add.onclick = () => openDialog();
+  board.append(add);
+  paint();
+}
+
+function paint() {
+  for (const el of document.querySelectorAll(".pad[data-id]")) {
+    const s = voices[el.dataset.id]?.state;
+    el.classList.toggle("playing", s === "playing");
+    el.classList.toggle("paused", s === "paused");
+  }
+  for (const [id, pl] of Object.entries(players)) pl.box.classList.toggle("off", !voices[id]);
+  const list = pads.filter(p => voices[p.id]).map(p => (voices[p.id].state === "paused" ? "⏸ " : "▶ ") + p.name);
+  $("now").textContent = list.join("  •  ") || "Nada tocando";
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), 5000);
+}
+
+/* ---------- cadastro ---------- */
+let editing = null;
+const freeKey = () => KEYS.find(k => !pads.some(p => p.key === k)) || "";
+function videoId(text) {
+  try {
+    const u = new URL(/^https?:/i.test(text) ? text : "https://" + text);
+    const host = u.hostname.replace(/^(www|m|music)\./, "");
+    let id = null;
+    if (host === "youtu.be") id = u.pathname.slice(1);
+    else if (host === "youtube.com" || host === "youtube-nocookie.com")
+      id = u.searchParams.get("v") || u.pathname.match(/^\/(shorts|embed|live)\/([^/]+)/)?.[2];
+    return /^[\w-]{11}$/.test(id || "") ? id : null;
+  } catch { return null; }
+}
+
+function openDialog(p) {
+  editing = p || null;
+  $("form").reset();
+  $("dlgTitle").textContent = p ? "Editar som" : "Adicionar som";
+  $("urlField").hidden = $("fileField").hidden = !!p;
+  $("del").hidden = !p;
+  $("name").value = p?.name || "";
+  $("color").value = p?.color || COLORS[pads.length % COLORS.length];
+  const sel = $("key");
+  sel.textContent = "";
+  sel.add(new Option("Sem atalho", ""));
+  for (const k of KEYS) {
+    const owner = pads.find(x => x.key === k && x !== p);
+    sel.add(new Option(owner ? `${k} (troca com ${owner.name})` : k, k));
+  }
+  sel.value = p ? p.key : freeKey();
+  $("dlg").showModal();
+}
+
+function assignKey(p, key) {
+  const owner = key && pads.find(x => x.key === key && x !== p);
+  if (owner) owner.key = p.key || "";
+  p.key = key;
+}
+
+async function addFile(file, name, key, color) {
+  const p = { id: crypto.randomUUID(), type: "file", name: (name || file.name.replace(/\.[^.]+$/, "")).slice(0, 60), key: "", color };
+  try { await idb("readwrite", s => s.put(file, p.id)); }
+  catch { return toast("Sem espaço para guardar esse arquivo no navegador."); }
+  pads.push(p);
+  assignKey(p, key);
+  await loadFile(p);
+  savePads(); render();
+}
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("name").value.trim(), key = $("key").value, color = $("color").value;
+  if (editing) {
+    Object.assign(editing, { name: name || editing.name, color, autoName: name ? false : editing.autoName });
+    assignKey(editing, key);
+  } else {
+    const url = $("url").value.trim(), file = $("file").files[0];
+    if (file) { $("dlg").close(); return addFile(file, name, key, color); }
+    const video = videoId(url);
+    if (!video) return alert("Cole um URL válido do YouTube ou escolha um arquivo.");
+    const p = { id: crypto.randomUUID(), type: "youtube", video, name: name || "Vídeo do YouTube", autoName: !name, key: "", color };
+    pads.push(p);
+    assignKey(p, key);
+    loadYouTube().catch(() => {});
+  }
+  savePads(); render(); $("dlg").close();
+};
+
+$("del").onclick = async () => {
+  const p = editing;
+  if (!confirm(`Excluir “${p.name}” da mesa?`)) return;
+  delete voices[p.id];
+  clearInterval(fades[p.id]);
+  halt(p.id);
+  players[p.id]?.yt.destroy?.();
+  players[p.id]?.box.remove();
+  delete players[p.id];
+  delete audios[p.id];
+  pads = pads.filter(x => x !== p);
+  savePads(); render(); $("dlg").close();
+  if (p.type === "file") await idb("readwrite", s => s.delete(p.id)).catch(() => {});
+};
+
+$("cancel").onclick = () => $("dlg").close();
+$("add").onclick = () => openDialog();
+$("toggle").onclick = e => { e.currentTarget.blur(); toggleAll(); };
+$("stop").onclick = e => { e.currentTarget.blur(); stopAll(); };
+$("vol").oninput = () => {
+  for (const id in voices) { clearInterval(fades[id]); setVol(id, master()); }
+  try { localStorage.setItem("mesa.vol", $("vol").value); } catch {}
+};
+$("overlay").onchange = e => {
+  e.target.blur();
+  try { localStorage.setItem("mesa.overlay", e.target.checked ? "1" : ""); } catch {}
+};
+
+addEventListener("keydown", e => {
+  if ($("dlg").open || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) toggleAll(); return; }
+  if (e.key === "Escape") return stopAll();
+  if (e.repeat) return;
+  const m = e.code.match(/^(?:Key|Digit|Numpad)([A-Z0-9])$/);
+  const p = m && pads.find(x => x.key === m[1]);
+  if (p) { e.preventDefault(); trigger(p); }
+});
+// um clique no vídeo levaria o teclado para dentro do YouTube; devolve o foco à mesa
+addEventListener("blur", () => setTimeout(() => {
+  if (document.activeElement?.tagName === "IFRAME") { document.activeElement.blur(); focus(); }
+}, 300));
+
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("dragging"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
+addEventListener("drop", async e => {
+  e.preventDefault();
+  document.body.classList.remove("dragging");
+  for (const f of e.dataTransfer.files)
+    if (/^(audio\/|video\/mp4)/.test(f.type)) await addFile(f, "", freeKey(), COLORS[pads.length % COLORS.length]);
+});
+
+try {
+  $("vol").value = localStorage.getItem("mesa.vol") ?? 90;
+  $("overlay").checked = !!localStorage.getItem("mesa.overlay");
+} catch {}
+render();
+pads.filter(p => p.type === "file").forEach(p => loadFile(p).catch(() => {}));
+if (pads.some(p => p.type === "youtube")) loadYouTube().catch(() => {});
+</script>
+</body>
+</html>
