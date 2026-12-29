@@ -46,6 +46,15 @@
   #del{margin-right:auto;color:#ff8a8a}
   #toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9;background:#fff;color:#111;padding:10px 16px;border-radius:8px;max-width:90vw}
   body.dragging main{outline:3px dashed var(--on);outline-offset:-8px}
+  #transport{display:flex;gap:10px;align-items:center;flex-basis:100%}
+  #transport[hidden]{display:none}
+  #tName{max-width:35%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #seek{flex:1;min-width:80px}
+  #time{font-variant-numeric:tabular-nums;color:var(--muted);white-space:nowrap}
+  #setupDlg ul{list-style:none;margin:0 0 14px;padding:0;max-height:35vh;overflow:auto}
+  #setupDlg li{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+  #setupDlg li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .wrap{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
   .hint{color:var(--muted);font-size:13px;margin:14px 0 0}
 </style>
 </head>
@@ -57,11 +66,17 @@
   <label class="ctl">Volume <input id="vol" type="range" min="0" max="100" value="90"></label>
   <label class="ctl"><input id="overlay" class="switch" type="checkbox" role="switch"> Sobrepor sons</label>
   <span id="now" aria-live="polite">Nada tocando</span>
+  <button id="setups">💾 Salvar Setup</button>
   <button id="add" class="primary">+ Adicionar</button>
+  <div id="transport" hidden>
+    <span id="tName"></span>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Posição">
+    <span id="time"></span>
+  </div>
 </header>
 <main>
   <div id="board"></div>
-  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. Arraste arquivos MP4 ou MP3 para a mesa.</p>
+  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. ← → voltam e avançam 10 s (com Shift, 1 min). Arraste arquivos MP4 ou MP3 para a mesa.</p>
 </main>
 <div id="dock"></div>
 <div id="toast" role="status" hidden></div>
@@ -80,6 +95,22 @@
       <button type="submit" class="primary">Salvar</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="setupDlg">
+  <h2>Salvar Setup</h2>
+  <form id="setupForm">
+    <label class="field"><span>Nome da mesa atual</span><input type="text" id="setupName" maxlength="40" required placeholder="Ex.: Culto, Festa"></label>
+    <div class="row"><button type="submit" class="primary">Salvar</button></div>
+  </form>
+  <p class="hint">Mesas salvas neste navegador</p>
+  <ul id="setupList"></ul>
+  <div class="wrap">
+    <button type="button" id="export">Exportar arquivo</button>
+    <button type="button" id="import">Importar arquivo</button>
+    <button type="button" id="closeSetups">Fechar</button>
+  </div>
+  <input type="file" id="importFile" accept=".mesa" hidden>
 </dialog>
 
 <script>
@@ -196,7 +227,9 @@ async function startYouTube(p, fresh) {
   }
 }
 
+let order = [];  // ordem de acionamento; o último ativo recebe as setas
 function play(p) {
+  order = order.filter(id => id !== p.id).concat(p.id);
   voices[p.id] = { state: "playing" };
   if (p.type === "file") {
     const a = audios[p.id];
@@ -244,6 +277,47 @@ function toggleAll() {
   }
   paint();
 }
+
+/* ---------- tempo ---------- */
+const current = () => [...order].reverse().find(id => voices[id]);
+const pending = {};  // o YouTube demora a informar a nova posição
+function position(id) {
+  const a = audios[id];
+  if (a) return { t: a.currentTime, d: a.duration };
+  const pl = players[id];
+  if (!pl?.ready || !pl.yt.getDuration) return null;
+  const s = pending[id];
+  return { t: s && Date.now() - s.at < 800 ? s.t : pl.yt.getCurrentTime(), d: pl.yt.getDuration() };
+}
+function seekTo(id, t) {
+  const pos = position(id);
+  if (!pos || !(pos.d > 0)) return;
+  t = Math.max(0, Math.min(pos.d - 0.5, t));
+  if (audios[id]) audios[id].currentTime = t;
+  else {
+    pending[id] = { t, at: Date.now() };
+    players[id].yt.seekTo(t, true);
+    if (voices[id]?.state === "paused") players[id].yt.pauseVideo();
+  }
+  showTime();
+}
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function showTime() {
+  const id = current(), pos = id && position(id);
+  const ok = !!pos && pos.d > 0 && isFinite(pos.d);
+  $("transport").hidden = !ok;
+  if (!ok) return;
+  $("tName").textContent = pads.find(p => p.id === id)?.name || "";
+  $("seek").value = Math.round(pos.t / pos.d * 1000);
+  $("time").textContent = `${clock(pos.t)} / ${clock(pos.d)}`;
+}
+setInterval(showTime, 250);
+$("seek").oninput = () => {
+  const id = current(), pos = id && position(id);
+  if (pos) seekTo(id, $("seek").value / 1000 * pos.d);
+};
+$("seek").onchange = e => e.target.blur();
+$("vol").onchange = e => e.target.blur();
 
 /* ---------- tela ---------- */
 function render() {
@@ -363,16 +437,152 @@ $("form").onsubmit = async e => {
 $("del").onclick = async () => {
   const p = editing;
   if (!confirm(`Excluir “${p.name}” da mesa?`)) return;
-  delete voices[p.id];
-  clearInterval(fades[p.id]);
-  halt(p.id);
-  players[p.id]?.yt.destroy?.();
-  players[p.id]?.box.remove();
-  delete players[p.id];
-  delete audios[p.id];
+  release(p.id);
   pads = pads.filter(x => x !== p);
   savePads(); render(); $("dlg").close();
-  if (p.type === "file") await idb("readwrite", s => s.delete(p.id)).catch(() => {});
+  if (p.type === "file") await dropUnused([p.id]);
+};
+
+function release(id) {
+  delete voices[id];
+  clearInterval(fades[id]); delete fades[id];
+  halt(id);
+  players[id]?.yt.destroy?.();
+  players[id]?.box.remove();
+  delete players[id];
+  if (audios[id]) URL.revokeObjectURL(audios[id].src);
+  delete audios[id];
+}
+async function dropUnused(ids) {
+  const used = new Set([pads, ...Object.values(setups)].flat().map(p => p.id));
+  for (const id of ids) if (!used.has(id)) await idb("readwrite", s => s.delete(id)).catch(() => {});
+}
+
+/* ---------- mesas salvas ---------- */
+let setups = {}, setupName = "";
+try {
+  setups = JSON.parse(localStorage.getItem("mesa.setups")) || {};
+  setupName = localStorage.getItem("mesa.setupName") || "";
+} catch {}
+const copy = x => JSON.parse(JSON.stringify(x));
+function storeSetups() {
+  try {
+    localStorage.setItem("mesa.setups", JSON.stringify(setups));
+    localStorage.setItem("mesa.setupName", setupName);
+    return true;
+  } catch { toast("Não consegui salvar neste navegador."); return false; }
+}
+const unsaved = () => pads.length && !Object.values(setups).some(s => JSON.stringify(s) === JSON.stringify(pads));
+const mayReplace = () => !unsaved() || confirm("A mesa atual tem mudanças que não foram salvas. Substituir mesmo assim?");
+
+async function useMesa(list, name) {
+  const old = pads;
+  old.forEach(p => release(p.id));
+  pads = copy(list);
+  setupName = name;
+  savePads(); storeSetups(); render();
+  await Promise.all(pads.filter(p => p.type === "file").map(p => loadFile(p).catch(() => {})));
+  if (pads.some(p => p.type === "youtube")) loadYouTube().catch(() => {});
+  await dropUnused(old.filter(p => p.type === "file").map(p => p.id));
+}
+
+function listSetups() {
+  const ul = $("setupList");
+  ul.textContent = "";
+  for (const name of Object.keys(setups).sort()) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span></span><button type="button">Abrir</button><button type="button" aria-label="Excluir mesa">🗑</button>`;
+    li.querySelector("span").textContent = `${name} (${setups[name].length})`;
+    const [open, del] = li.querySelectorAll("button");
+    open.onclick = async () => {
+      if (!mayReplace()) return;
+      $("setupDlg").close();
+      await useMesa(setups[name], name);
+      toast(`Mesa “${name}” aberta.`);
+    };
+    del.onclick = async () => {
+      if (!confirm(`Excluir a mesa salva “${name}”?`)) return;
+      const ids = setups[name].map(p => p.id);
+      delete setups[name];
+      storeSetups(); listSetups();
+      await dropUnused(ids);
+    };
+    ul.append(li);
+  }
+  if (!ul.children.length) ul.innerHTML = "<li><span>Nenhuma ainda</span></li>";
+}
+
+$("setups").onclick = e => { e.currentTarget.blur(); $("setupName").value = setupName; listSetups(); $("setupDlg").showModal(); };
+$("closeSetups").onclick = () => $("setupDlg").close();
+$("setupForm").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("setupName").value.trim();
+  if (!name) return;
+  if (Object.hasOwn(setups, name) && name !== setupName && !confirm(`Já existe a mesa “${name}”. Substituir?`)) return;
+  const before = (Object.hasOwn(setups, name) ? setups[name] : []).map(p => p.id);
+  setups[name] = copy(pads);
+  setupName = name;
+  if (!storeSetups()) return;
+  listSetups(); toast(`Mesa “${name}” salva.`);
+  await dropUnused(before);
+};
+
+// arquivo .mesa: "MESA1" + tamanho do índice (4 bytes) + índice JSON + arquivos em sequência
+$("export").onclick = async () => {
+  if (!pads.length) return toast("A mesa está vazia.");
+  const files = [], blobs = [];
+  for (const p of pads.filter(p => p.type === "file")) {
+    const b = await idb("readonly", s => s.get(p.id));
+    if (b) { files.push({ id: p.id, size: b.size, type: b.type }); blobs.push(b); }
+  }
+  const name = $("setupName").value.trim() || setupName || "minha-mesa";
+  const head = new TextEncoder().encode(JSON.stringify({ name, pads, files }));
+  const len = new DataView(new ArrayBuffer(4));
+  len.setUint32(0, head.length);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["MESA1", len.buffer, head, ...blobs]));
+  a.download = name.replace(/[^\p{L}\p{N} _.-]/gu, "") + ".mesa";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+$("import").onclick = () => $("importFile").click();
+$("importFile").onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  let data, offset;
+  try {
+    if (await f.slice(0, 5).text() !== "MESA1") throw 0;
+    const n = new DataView(await f.slice(5, 9).arrayBuffer()).getUint32(0);
+    data = JSON.parse(await f.slice(9, 9 + n).text());
+    offset = 9 + n;
+    if (!Array.isArray(data.pads) || !Array.isArray(data.files)) throw 0;
+    if (offset + data.files.reduce((t, x) => t + x.size, 0) !== f.size) throw 0;
+  } catch { return toast("Esse arquivo não é uma mesa válida ou está incompleto."); }
+  if (!mayReplace()) return;
+  const ids = {};
+  try {
+    for (const x of data.files) {
+      const id = crypto.randomUUID();
+      await idb("readwrite", s => s.put(f.slice(offset, offset + x.size, String(x.type)), id));
+      ids[x.id] = id; offset += x.size;
+    }
+  } catch { await dropUnused(Object.values(ids)); return toast("Sem espaço no navegador para importar essa mesa."); }
+  const list = data.pads
+    .filter(p => p.type === "file" || (p.type === "youtube" && /^[\w-]{11}$/.test(p.video)))
+    .map(p => ({
+      id: p.type === "file" ? ids[p.id] || crypto.randomUUID() : crypto.randomUUID(),
+      type: p.type, ...(p.type === "youtube" && { video: p.video }),
+      name: String(p.name).slice(0, 60),
+      key: KEYS.includes(p.key) ? p.key : "",
+      color: /^#[0-9a-f]{6}$/i.test(p.color) ? p.color : COLORS[0]
+    }));
+  let name = String(data.name || "Importada").slice(0, 40), n = 2;
+  while (Object.hasOwn(setups, name)) name = `${String(data.name).slice(0, 36)} ${n++}`;
+  setups[name] = copy(list);
+  $("setupDlg").close();
+  await useMesa(list, name);
+  toast(`Mesa “${name}” importada.`);
 };
 
 $("cancel").onclick = () => $("dlg").close();
@@ -389,9 +599,15 @@ $("overlay").onchange = e => {
 };
 
 addEventListener("keydown", e => {
-  if ($("dlg").open || e.ctrlKey || e.metaKey || e.altKey) return;
+  if ($("dlg").open || $("setupDlg").open || e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.code === "Space") { e.preventDefault(); if (!e.repeat) toggleAll(); return; }
   if (e.key === "Escape") return stopAll();
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    e.preventDefault();
+    const id = current(), pos = id && position(id);
+    if (pos) seekTo(id, pos.t + (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 60 : 10));
+    return;
+  }
   if (e.repeat) return;
   const m = e.code.match(/^(?:Key|Digit|Numpad)([A-Z0-9])$/);
   const p = m && pads.find(x => x.key === m[1]);
@@ -406,6 +622,7 @@ addEventListener("dragover", e => { e.preventDefault(); document.body.classList.
 addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("dragging"); });
 addEventListener("drop", async e => {
   e.preventDefault();
+  if ($("dlg").open || $("setupDlg").open) return document.body.classList.remove("dragging");
   document.body.classList.remove("dragging");
   for (const f of e.dataTransfer.files)
     if (/^(audio\/|video\/mp4)/.test(f.type)) await addFile(f, "", freeKey(), COLORS[pads.length % COLORS.length]);

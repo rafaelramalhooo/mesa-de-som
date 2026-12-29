@@ -7,3 +7,5 @@ Toque vídeos do YouTube e arquivos MP4/MP3 por atalhos de teclado ou clique.
 - Chave "Sobrepor sons": desligada, um som por vez; ligada, os sons se somam
 
 Os botões e arquivos ficam salvos apenas no navegador em que foram adicionados.
+- ← →: voltam/avançam 10 s (Shift: 1 min) no último som acionado
+- Salvar Setup: mesas com nome, exportar e importar arquivo .mesa
