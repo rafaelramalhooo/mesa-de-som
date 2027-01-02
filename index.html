@@ -76,7 +76,7 @@
 </header>
 <main>
   <div id="board"></div>
-  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. ← → voltam e avançam 10 s (com Shift, 1 min). − e + ajustam o volume. Arraste arquivos MP4 ou MP3 para a mesa.</p>
+  <p class="hint">Clique ou use a tecla do botão para tocar; repita para parar. Espaço pausa e continua. Esc para tudo. ← → voltam e avançam 10 s (com Shift, 1 min). − e + ajustam o volume. Arraste arquivos MP4 ou MP3 para a mesa.<span id="iosHint" hidden> No iPad: toque uma vez no ▶ do vídeo para liberar o som; depois use os botões. Ao sobrepor dois vídeos, o segundo pede o mesmo toque.</span></p>
 </main>
 <div id="dock"></div>
 <div id="toast" role="status" hidden></div>
@@ -176,6 +176,92 @@ function ramp(id, from, to, done) {
   }, 30);
 }
 
+/* ---------- iPad/iPhone ----------
+   O WebKit só libera o som de um player depois de um toque dentro dele.
+   Por isso os botões reaproveitam o mesmo player, que fica sempre visível;
+   um segundo só é criado para sobrepor dois vídeos. */
+const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1);
+const slots = [];  // {yt, box, ready, unlocked, owner, video}
+const UNLOCK = "Toque uma vez no ▶ do vídeo para liberar o som.";
+
+function newSlot(video) {
+  const box = document.createElement("div");
+  box.className = "screen";
+  const target = document.createElement("div");
+  box.append(target);
+  $("dock").append(box);
+  const sl = { box, ready: false, unlocked: false, owner: null, video };
+  const pad = () => pads.find(p => p.id === sl.owner);
+  const retitle = () => {
+    const p = pad(), d = sl.yt.getVideoData?.();
+    if (p?.autoName && d?.title && d.video_id === p.video) { p.name = d.title.slice(0, 60); p.autoName = false; savePads(); render(); }
+  };
+  sl.yt = new YT.Player(target, {
+    videoId: video,
+    playerVars: { playsinline: 1, rel: 0 },
+    events: {
+      onReady: () => {
+        sl.ready = true;
+        const p = pad();
+        if (p && voices[p.id]) {
+          if (p.video !== sl.video) { sl.video = p.video; sl.yt[sl.unlocked ? "loadVideoById" : "cueVideoById"](p.video); }
+          else sl.yt.playVideo();
+        }
+        retitle();
+      },
+      onStateChange: e => {
+        const id = sl.owner, seen = sl.yt.getVideoData?.().video_id;
+        if (seen && seen !== sl.video) return;  // aviso atrasado do vídeo anterior
+        if (e.data === 1) {
+          const first = !sl.unlocked;
+          sl.unlocked = true;
+          if (voices[id]) voices[id].state = "playing";
+          else { sl.yt.pauseVideo(); if (first) toast("Pronto! Agora os botões tocam direto."); }
+          retitle();
+        } else if (voices[id]) {
+          if (e.data === 0) delete voices[id];
+          else if (e.data === 2) voices[id].state = "paused";
+        }
+        paint();
+      },
+      onError: e => {
+        const p = pad();
+        if (!p) return;
+        delete voices[p.id]; paint();
+        toast([101, 150].includes(e.data) ? `O dono de “${p.name}” não permite tocar fora do YouTube.` : `O YouTube não abriu “${p.name}”.`);
+      }
+    }
+  });
+  slots.push(sl);
+  return sl;
+}
+
+function startShared(p) {
+  let sl = players[p.id];
+  if (!sl) {
+    const free = slots.filter(x => !voices[x.owner]);
+    sl = free.find(x => x.unlocked) || free[0];
+    if (sl?.owner) delete players[sl.owner];
+    sl ||= newSlot(p.video);
+    sl.owner = p.id;
+    players[p.id] = sl;
+  }
+  if (sl.ready) {
+    sl.video = p.video;
+    sl.yt[sl.unlocked ? "loadVideoById" : "cueVideoById"](p.video);
+  }
+  if (!sl.unlocked) toast(UNLOCK);
+  paint();
+}
+
+// deixa o primeiro player pronto, para o toque de liberação
+async function prepare() {
+  const first = () => pads.filter(p => p.type === "youtube").sort((a, b) => KEYS.indexOf(a.key) - KEYS.indexOf(b.key))[0];
+  if (!IOS || slots.length || !first()) return;
+  try { await loadYouTube(); } catch { return; }
+  if (!slots.length && first()) newSlot(first().video);
+}
+
 let ytApi;
 function loadYouTube() {
   return ytApi ||= new Promise((ok, fail) => {
@@ -192,6 +278,7 @@ async function startYouTube(p, fresh) {
   try { await loadYouTube(); }
   catch { delete voices[p.id]; paint(); return toast("Sem acesso ao YouTube. Verifique a internet."); }
   if (!voices[p.id]) return;
+  if (IOS) return startShared(p);
   let pl = players[p.id];
   if (!pl) {
     const box = document.createElement("div");
@@ -254,7 +341,8 @@ function stop(id) {
   if (!voices[id]) return;
   const wasPlaying = voices[id].state === "playing";
   delete voices[id];
-  if (wasPlaying) ramp(id, master(), 0, () => halt(id));
+  // no iPad o volume não muda por código: parar na hora, antes de o player ser reaproveitado
+  if (wasPlaying && !IOS) ramp(id, master(), 0, () => halt(id));
   else { clearInterval(fades[id]); halt(id); }
   paint();
 }
@@ -347,6 +435,7 @@ function render() {
   add.onclick = () => openDialog();
   board.append(add);
   paint();
+  prepare();
 }
 
 function paint() {
@@ -355,7 +444,7 @@ function paint() {
     el.classList.toggle("playing", s === "playing");
     el.classList.toggle("paused", s === "paused");
   }
-  for (const [id, pl] of Object.entries(players)) pl.box.classList.toggle("off", !voices[id]);
+  if (!IOS) for (const [id, pl] of Object.entries(players)) pl.box.classList.toggle("off", !voices[id]);
   const list = pads.filter(p => voices[p.id]).map(p => (voices[p.id].state === "paused" ? "⏸ " : "▶ ") + p.name);
   $("now").textContent = list.join("  •  ") || "Nada tocando";
 }
@@ -451,8 +540,11 @@ function release(id) {
   delete voices[id];
   clearInterval(fades[id]); delete fades[id];
   halt(id);
-  players[id]?.yt.destroy?.();
-  players[id]?.box.remove();
+  if (IOS) { if (players[id]) players[id].owner = null; }  // o player liberado continua valendo
+  else {
+    players[id]?.yt.destroy?.();
+    players[id]?.box.remove();
+  }
   delete players[id];
   if (audios[id]) URL.revokeObjectURL(audios[id].src);
   delete audios[id];
@@ -652,6 +744,8 @@ $("overlay").onchange = e => {
   e.target.blur();
   try { localStorage.setItem("mesa.overlay", e.target.checked ? "1" : ""); } catch {}
 };
+
+$("iosHint").hidden = !IOS;
 
 addEventListener("keydown", e => {
   if ($("dlg").open || $("setupDlg").open || e.ctrlKey || e.metaKey || e.altKey) return;
