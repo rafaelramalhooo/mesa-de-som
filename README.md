@@ -10,3 +10,4 @@ Os botões e arquivos ficam salvos apenas no navegador em que foram adicionados.
 - ← →: voltam/avançam 10 s (Shift: 1 min) no último som acionado
 - Salvar Setup: mesas com nome, exportar e importar arquivo .mesa
 - − e +: volume geral em passos de 5%
+- Enviar para o iPad: link com os vídeos do YouTube da mesa
